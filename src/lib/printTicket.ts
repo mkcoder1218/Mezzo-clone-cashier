@@ -19,11 +19,20 @@ type SlipForPrint = {
   id: string;
   shortCode?: string | null;
   printCopy?: boolean;
+  status?: string | null;
+  result?: string | null;
   totalOdds?: string | number | null;
   stake?: string | number | null;
   potentialPayout?: string | number | null;
+  payout?: string | number | null;
+  paidAt?: string | null;
+  cashbackAmount?: string | number | null;
+  bonus?: string | number | null;
+  tax?: string | number | null;
   placedAt?: string | null;
+  createdAt?: string | null;
   cashierName?: string | null;
+  username?: string | null;
   BetSelections?: SlipSelection[];
 };
 
@@ -124,6 +133,22 @@ function fitReceiptLine(left: string, right: string, width = 32) {
   return `${l}${" ".repeat(gap)}${r}`.slice(0, width);
 }
 
+function ticketStatus(slip: SlipForPrint) {
+  if (slip.paidAt) return "Paid";
+  const result = String(slip.result || "").toLowerCase();
+  if (result === "won") return "Won";
+  if (result === "lost") return "Lost";
+  if (result === "void") return "Void";
+  const status = String(slip.status || "").toLowerCase();
+  if (status === "cashed_out") return "Paid";
+  if (status === "cancelled") return "Cancelled";
+  return "Pending";
+}
+
+function betType(count: number) {
+  return count <= 1 ? "Single" : "Multiple";
+}
+
 function cleanBluetoothText(v: string) {
   return String(v || " ").replace(/[<>;]/g, " ").trim() || " ";
 }
@@ -152,11 +177,16 @@ export function printKingsBetSlip(slip: SlipForPrint) {
   const totalOdds = Number(slip.totalOdds || calculatedTotalOdds);
   const stake = Number(slip.stake || 0) || 0;
   const possibleWinning = slip.potentialPayout != null ? Number(slip.potentialPayout) : stake * totalOdds;
+  const bonus = Number(slip.bonus ?? slip.cashbackAmount ?? 0) || 0;
+  const tax = Number(slip.tax ?? 0) || 0;
+  const finalWinning = slip.payout != null ? Number(slip.payout) : Math.max(0, possibleWinning + bonus - tax);
   const ticketCode = String(slip.shortCode || slip.id.slice(0, 12)).toUpperCase();
   const copyLabel = slip.printCopy ? " // COPY" : "";
   const slipRef = String(slip.id || "").slice(0, 12).toUpperCase();
-  const issuedAt = slip.placedAt || new Date().toISOString();
-  const validUntil = new Date(new Date(issuedAt).getTime() + 30 * 24 * 3600 * 1000).toISOString();
+  const issuedAt = slip.placedAt || slip.createdAt || new Date().toISOString();
+  const printedAt = new Date().toISOString();
+  const statusLabel = ticketStatus(slip);
+  const operatorName = String(slip.cashierName || slip.username || "Cashier");
   const logoUrl = `${window.location.origin}/brand/king5bet-logo-black.png`;
   const ticketUrl = `https://king5.bet/#/ticket/${encodeURIComponent(slip.id)}`;
   const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=110x110&margin=0&data=${encodeURIComponent(ticketUrl)}`;
@@ -183,16 +213,16 @@ export function printKingsBetSlip(slip: SlipForPrint) {
 
   const receiptLines: string[] = [
     "KING5BET",
-    `SPORT ${ticketCode}${slip.printCopy ? " COPY" : ""}`,
-    `Cashier: ${String(slip.cashierName || "Cashier")}`,
-    `Date: ${formatDateTime(issuedAt)}`,
-    `Valid: ${formatDateTime(validUntil)}`,
-    `Short code: ${ticketCode}`,
-    `Slip ref: ${slipRef}`,
+    `${statusLabel.toUpperCase()} ${ticketCode}${slip.printCopy ? " COPY" : ""}`,
+    fitReceiptLine("DATE", formatDateTime(issuedAt)),
+    fitReceiptLine("PRINT", formatDateTime(printedAt)),
+    fitReceiptLine("TICKET", ticketCode),
+    fitReceiptLine("BET", betType(selections.length)),
+    fitReceiptLine("USER", operatorName),
     "--------------------------------",
   ];
 
-  const rowsHtml = selections.map((s) => {
+  const rowsHtml = selections.map((s, index) => {
     const fixture = s?.Outcome?.Market?.Fixture || s?.snapshot?.fixture || {};
     const leagueName = fixture?.League?.name || fixture?.leagueName || "";
     const home = fixture?.homeTeam?.name || fixture?.homeTeamName || "";
@@ -204,28 +234,34 @@ export function printKingsBetSlip(slip: SlipForPrint) {
     const odds = getSelectionOdds(s).toFixed(2);
 
     receiptLines.push(
-      String(leagueName || "Sport").slice(0, 32),
-      `${formatDateTime(startsAt)} / ${home} V ${away}`.slice(0, 32),
-      `${String(s?.snapshot?.market?.key || "")} ${marketName}`.trim().slice(0, 32),
-      fitReceiptLine(outcomeName, odds),
+      `${index + 1}. ${String(leagueName || "Sport")}`.slice(0, 32),
+      formatDateTime(startsAt).slice(0, 32),
+      `${home} v ${away}`.slice(0, 32),
+      String(marketName || "Market").slice(0, 32),
+      fitReceiptLine(outcomeName || "Selection", odds),
       "--------------------------------",
     );
 
     return `
       <div class="sel">
-        <div class="line">${escapeHtml(String(leagueName || "Sport"))}</div>
-        <div class="line">${escapeHtml(`${formatDateTime(startsAt)} / ${home} V ${away}`)}</div>
-        <div class="line code">${escapeHtml(String(s?.snapshot?.market?.key || ""))} ${escapeHtml(marketName)}</div>
+        <div class="line top"><span class="num">${index + 1}</span><span>${escapeHtml(String(leagueName || "Sport"))}</span></div>
+        <div class="line muted">${escapeHtml(formatDateTime(startsAt))}</div>
+        <div class="line teams">${escapeHtml(`${home} v ${away}`)}</div>
+        <div class="line code">${escapeHtml(marketName || "Market")}</div>
         <div class="line pick"><span>${escapeHtml(outcomeName)}</span><span class="odds">${escapeHtml(odds)}</span></div>
       </div>
     `;
   }).join("\n");
 
   receiptLines.push(
-    fitReceiptLine(`Total: ${stake.toFixed(2)}`, "ETB"),
-    fitReceiptLine("Total Odds:", totalOdds.toFixed(2)),
-    fitReceiptLine("Possible Winning:", `${possibleWinning.toFixed(2)} ETB`),
-    "Call us on telegram @king5bet",
+    fitReceiptLine("Events", String(selections.length)),
+    fitReceiptLine("Odds Total", totalOdds.toFixed(2)),
+    fitReceiptLine("Bet Amount", `${stake.toFixed(2)} ETB`),
+    fitReceiptLine("Bonus", `${bonus.toFixed(2)} ETB`),
+    fitReceiptLine("Possible Win", `${possibleWinning.toFixed(2)} ETB`),
+    fitReceiptLine("Tax", `${tax.toFixed(2)} ETB`),
+    fitReceiptLine("Final Win", `${finalWinning.toFixed(2)} ETB`),
+    "Verify before payout",
     "\n\n\n",
   );
   const bluetoothPrintText = toBluetoothPrintText(receiptLines, ticketCode);
@@ -247,27 +283,31 @@ export function printKingsBetSlip(slip: SlipForPrint) {
       body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; display: flex; justify-content: center; background: #fff; }
       .ticket { width: 72mm; padding: 2mm 1mm; }
       `}
-      .brand { display: flex; justify-content: center; margin: 0 auto 2mm; }
-      .brand img { width: 44mm; max-height: 20mm; object-fit: contain; }
-      .scan-head { display: grid; grid-template-columns: 18mm 1fr 18mm; align-items: center; gap: 1.5mm; border-bottom: 1px solid #222; padding-bottom: 1.5mm; margin-bottom: 1.5mm; }
-      .scan-head .mini-brand { font-size: 8px; font-weight: 900; font-style: italic; white-space: nowrap; overflow: hidden; }
-      .scan-head .scan-text { text-align: center; font-size: 9px; font-weight: 900; line-height: 1.08; }
-      .scan-head img { width: 18mm; height: 18mm; object-fit: contain; justify-self: end; }
-      .barcode { display: flex; justify-content: center; margin: 0 0 2mm; }
-      .barcode svg { width: 66mm; height: 14mm; }
-      .serial { text-align: center; font-size: 11px; font-weight: 800; margin-bottom: 1mm; }
-      .meta { font-size: 10px; font-weight: 700; line-height: 1.35; }
-      .meta .row { display: flex; gap: 2mm; }
-      .meta .label { min-width: 19mm; }
-      .hr { border-top: 1px solid #222; margin: 1mm 0; }
-      .sel { padding: 1.4mm 0 1mm; border-bottom: 1px solid #222; }
-      .line { font-size: 10px; font-weight: 700; line-height: 1.28; }
-      .code { margin-top: 0.5mm; }
-      .pick { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 0.5mm; font-weight: 900; }
+      .scan-head { display: grid; grid-template-columns: 24mm 1fr 17mm; align-items: center; gap: 1mm; border: 1px solid #222; padding: 1mm; margin-bottom: 1mm; }
+      .scan-head .logo { width: 23mm; max-height: 8mm; object-fit: contain; justify-self: start; }
+      .scan-head .scan-text { text-align: center; font-size: 7.5px; font-weight: 900; line-height: 1.05; text-transform: uppercase; }
+      .scan-head img.qr { width: 16.5mm; height: 16.5mm; object-fit: contain; justify-self: end; }
+      .status { text-align:center; font-size: 10px; font-weight: 900; border-bottom: 1px solid #222; padding-bottom: 0.7mm; margin-bottom: 0.7mm; }
+      .barcode { display: flex; justify-content: center; margin: 1mm 0 0.5mm; page-break-inside: avoid; break-inside: avoid; }
+      .barcode svg { width: 69mm; height: 12mm; }
+      .meta { font-size: 9px; font-weight: 800; line-height: 1.18; border-bottom: 1px solid #222; padding-bottom: 0.7mm; }
+      .meta .row, .totals .row { display: flex; justify-content: space-between; gap: 2mm; }
+      .meta .label { min-width: 17mm; font-weight: 900; }
+      .meta .row span:last-child, .totals .row span:last-child { text-align: right; overflow-wrap: anywhere; }
+      .notice { display:flex; align-items:center; justify-content:center; gap:2mm; border-bottom: 1px solid #222; padding: 0.8mm 0; font-size: 8px; font-weight: 900; }
+      .age { border: 1px solid #222; border-radius: 50%; width: 8mm; height: 8mm; display:flex; align-items:center; justify-content:center; font-size: 10px; }
+      .sel { padding: 0.8mm 0; border-bottom: 1px solid #222; page-break-inside: avoid; break-inside: avoid; }
+      .line { font-size: 9px; font-weight: 700; line-height: 1.12; overflow-wrap: anywhere; word-break: normal; }
+      .top { display: grid; grid-template-columns: 5mm 1fr; font-weight: 900; }
+      .num { font-weight: 900; }
+      .muted { font-size: 8.5px; }
+      .teams { font-weight: 900; }
+      .code { margin-top: 0.2mm; }
+      .pick { display: flex; justify-content: space-between; align-items: flex-end; gap: 2mm; margin-top: 0.2mm; font-weight: 900; }
       .odds { min-width: 12mm; text-align: right; font-weight: 900; }
-      .totals { margin-top: 1.5mm; font-size: 11px; font-weight: 900; line-height: 1.45; }
-      .totals .row { display:flex; justify-content:space-between; border-bottom: 1px solid #222; }
-      .foot { margin-top: 2mm; font-size: 9px; color: #111; font-weight: 900; text-align: center; }
+      .totals { margin-top: 1mm; border: 1px solid #222; padding: 0.8mm 1mm; font-size: 10px; font-weight: 900; line-height: 1.22; page-break-inside: avoid; break-inside: avoid; }
+      .totals .row.final { border-top: 1px solid #222; margin-top: 0.5mm; padding-top: 0.5mm; font-size: 11px; }
+      .foot { margin-top: 0.8mm; font-size: 8px; color: #111; font-weight: 900; text-align: center; line-height: 1.15; page-break-inside: avoid; break-inside: avoid; }
       @media print {
         ${mobilePrintHost ? `
         html, body { width: 80mm; margin: 0; padding: 0; background: #fff; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
@@ -285,28 +325,31 @@ export function printKingsBetSlip(slip: SlipForPrint) {
   <body>
     <div class="ticket">
       <div class="scan-head">
-        <div class="mini-brand">KING5BET</div>
-        <div class="scan-text">SCAN &amp; CHECK TICKET<br />PENDING</div>
-        <img src="${escapeHtml(qrUrl)}" alt="Ticket QR" />
+        <img class="logo" src="${escapeHtml(logoUrl)}" alt="KING5bet" />
+        <div class="scan-text">SCAN &amp; CHECK TICKET<br />${escapeHtml(statusLabel)}</div>
+        <img class="qr" src="${escapeHtml(qrUrl)}" alt="Ticket QR" />
       </div>
-      <div class="brand"><img src="${escapeHtml(logoUrl)}" alt="KING5bet" /></div>
-      ${barcodeSvg ? `<div class="barcode">${barcodeSvg}</div>` : ""}
-      <div class="serial">SPORT // ${escapeHtml(ticketCode)}${copyLabel}</div>
+      <div class="status">SPORT // ${escapeHtml(ticketCode)}${copyLabel} - ${escapeHtml(statusLabel)}</div>
       <div class="meta">
-        <div class="row"><span class="label">Cashier</span><span>${escapeHtml(String(slip.cashierName || "Cashier"))}</span></div>
-        <div class="row"><span class="label">Date Issued:</span><span>${escapeHtml(formatDateTime(issuedAt))}</span></div>
-        <div class="row"><span class="label">Valid until:</span><span>${escapeHtml(formatDateTime(validUntil))}</span></div>
-        <div class="row"><span class="label">Short code:</span><span>${escapeHtml(ticketCode)}</span></div>
-        <div class="row"><span class="label">Slip ref:</span><span>${escapeHtml(slipRef)}</span></div>
+        <div class="row"><span class="label">DATE</span><span>${escapeHtml(formatDateTime(issuedAt))}</span></div>
+        <div class="row"><span class="label">PRINT</span><span>${escapeHtml(formatDateTime(printedAt))}</span></div>
+        <div class="row"><span class="label">TICKET</span><span>${escapeHtml(ticketCode)}</span></div>
+        <div class="row"><span class="label">BET</span><span>${escapeHtml(betType(selections.length))}</span></div>
+        <div class="row"><span class="label">USERNAME</span><span>${escapeHtml(operatorName)}</span></div>
       </div>
-      <div class="hr"></div>
+      <div class="notice"><span class="age">21+</span><span>Responsible betting. Verify ticket before payout.</span></div>
       ${rowsHtml}
       <div class="totals">
-        <div class="row"><span>Total: ${escapeHtml(stake.toFixed(2))} ETB</span><span></span></div>
-        <div class="row"><span>Total Odds:</span><span>${escapeHtml(totalOdds.toFixed(2))}</span></div>
-        <div class="row"><span>Possible Winning:</span><span>${escapeHtml(possibleWinning.toFixed(2))} ETB</span></div>
+        <div class="row"><span>Events</span><span>${escapeHtml(String(selections.length))}</span></div>
+        <div class="row"><span>Odds Total</span><span>${escapeHtml(totalOdds.toFixed(2))}</span></div>
+        <div class="row"><span>Bet Amount</span><span>${escapeHtml(stake.toFixed(2))} ETB</span></div>
+        <div class="row"><span>Bonus</span><span>${escapeHtml(bonus.toFixed(2))} ETB</span></div>
+        <div class="row"><span>Possible Win</span><span>${escapeHtml(possibleWinning.toFixed(2))} ETB</span></div>
+        <div class="row"><span>Tax</span><span>${escapeHtml(tax.toFixed(2))} ETB</span></div>
+        <div class="row final"><span>Final Win</span><span>${escapeHtml(finalWinning.toFixed(2))} ETB</span></div>
       </div>
-      <div class="foot">Call us on telegram with @king5bet</div>
+      ${barcodeSvg ? `<div class="barcode">${barcodeSvg}</div>` : ""}
+      <div class="foot">Verification: ${escapeHtml(ticketCode)}<br />Scan/check ticket before payout. 21+ only.</div>
     </div>
     <script>
       const receiptLines = ${JSON.stringify(receiptLines)};
